@@ -743,5 +743,77 @@ The core thesis is validated and quantified: **v3 achieves 17.5× fewer operatio
 
 ---
 
+## Appendix: v4 Exploration (Abandoned — Wrong Direction)
+
+### The Idea
+
+The Dreidel Hash v1-v3 all share a fundamental tension: the charging phase is a sequential dependency chain (each step depends on the previous position), which is inherently opposed to TensorCores (which want large parallel matrix multiplies). You can't fix that with engineering tricks — you need a different mathematical structure.
+
+The insight: instead of flattening the tile and iterating over elements, use the **tile matrix itself as a transformation** in a Substitution-Permutation Network:
+
+```
+state ← IV
+for round in range(R):
+    state ← tile × state  mod p     (diffusion — matrix multiply)
+    state ← state + IV    mod p     (asymmetric constant)
+    state ← state²        mod p     (substitution — squaring)
+    state ← state + C[r]  mod p     (round constant)
+hash ← flatten(state)
+```
+
+Using p = 251 (largest prime < 256, fits in INT8), 4×4 state, 8 rounds. Each round is a GEMM — exactly what TensorCores do.
+
+### Results
+
+The statistical quality was solid:
+- Avalanche: 0.498 (near ideal)
+- Zero weak cells in per-bit matrix
+- Zero collisions in 50K trials
+- Commutativity broken, order-sensitive
+
+But it required significant engineering to fix degenerate cases:
+- Diagonal tile matrices (single-element inputs) didn't mix rows → needed Vandermonde input spreading
+- Squaring's 2-to-1 map created x/-x collisions → needed asymmetric IV injection before squaring
+- GF(251) creates inherent aliasing (inputs congruent mod 251 hash identically)
+- 15/128 output bits showed bias (values 251-255 never appear in 8-bit packing)
+
+### Why It Was Abandoned
+
+**This is not a Dreidel Hash.** The original design was built on specific physical intuitions:
+- Two incommensurate fields (epicycles)
+- A charging/release mechanism (dreidel winding and spinning)
+- Vandermonde evaluation (Reed-Solomon)
+- The damped oscillator (v2/v3)
+
+v4 has none of these. It's an AES-style SPN construction that happens to use matrix multiplication. It's closer to Rijndael than to a dreidel. The tile-as-matrix idea is sound, but it belongs to a different design lineage.
+
+Continuing down this path would mean abandoning the mathematical framework that produced v1-v3's results, and essentially designing a new hash function from scratch — one that looks like every other SPN, just with GF(251) instead of GF(2^8).
+
+**The right move:** publish v3 as the Dreidel Hash. If someone wants to explore the matrix-native SPN direction, the v4 code is in the repo as a starting point, but it's a different project with different design goals.
+
+### v4 Code
+
+Implementation in `dreidel_hash_v4.py` (numpy-accelerated), tests in `test_dreidel_v4.py`, analysis in `analysis_v4.py`. Functional but not recommended for use.
+
+---
+
+## Final Recommendation
+
+**Dreidel Hash v3** is the recommended version for Pearl:
+
+| Property | Value |
+|---|---|
+| Ops/byte | 0.75 (17.5× fewer than Blake3) |
+| GPU throughput (T4) | 62 GB/sec, 481M hashes/sec |
+| vs Blake3 on A100 | 12-31× faster |
+| Avalanche | 0.500 (perfect), zero weak bits |
+| Algebraic degree | 65,536 (vs Groebner limit ~1000) |
+| Collisions | 0 / 50K random, 0 / 2M adversarial |
+| TensorCore native | Not yet (sequential charging phase) |
+
+The TensorCore question remains open. The sequential charging phase is a fundamental architectural constraint of the Dreidel design. Solving it requires a mathematical breakthrough — either parallelizing the oscillator (prefix scan on the squaring recurrence) or finding a new structure that preserves the dreidel's security properties while being inherently parallel. That's future work.
+
+---
+
 *Design developed in conversation, March 2026.*
-*Implementation, benchmarking, attack analysis, and v3 optimization: March 2026.*
+*Implementation, benchmarking, attack analysis, v3 optimization, and v4 exploration: March 2026.*
