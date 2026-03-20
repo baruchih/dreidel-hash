@@ -983,7 +983,7 @@ v5 throughput is still climbing at 4M batch (618M → 1192M from 64K to 4M). The
 | **Tiles/sec (T4)** | 481M | **1,192M** | 568M |
 | **Time/tile** | 2.1 ns | **0.84 ns** | 1.76 ns |
 | **Avalanche** | 0.500, SAC | 0.499, SAC | 0.500, SAC |
-| **Algebraic degree** | 65,536 | 256 | 256 |
+| **Algebraic degree** | **65,536** | **256 (weaker!)** | **256 (weaker!)** |
 | **Security basis** | Quadratic residuosity | Matrix discrete log | Same |
 | **TensorCore native** | No | **Yes (algorithmically)** | **Yes** |
 | **Field / aliasing** | GF(2^61-1) / none | GF(251) / 251 | GF(60491) / 60,491 |
@@ -1192,6 +1192,17 @@ For INT8 GEMM tiles (values 0-255), an aliasing distance of 3.4 billion is ~13 m
 | v7 2-prime CRT | 262K | 4.3 M/s | 231 ns | 16 |
 
 Scaling is linear: 4 primes = 4× cost from v7 single-prime. On T4's scalar CUDA cores, the 16×16 matmul is the bottleneck (256 multiply-adds per thread in triple-nested loops).
+
+### Algebraic Degree Warning
+
+**v8's algebraic degree (256) is a significant regression from v3 (65,536).** The Groebner basis practical limit is ~1000 — v8 is below this threshold at 4×4 tile size. An algebraically skilled attacker could potentially express v8's 4×4 hash as a degree-256 polynomial system and solve for collisions.
+
+At 16×16, the degree scales to 2^16 = 65,536 (matching v3), but the 4×4 case should be considered cryptographically weaker than v3. This is the fundamental cost of the SPN architecture: fixed round count means fixed degree, regardless of input size.
+
+By comparison:
+- **v3**: degree 65,536 (from 2^16 squaring steps) — always above Groebner limit
+- **v8**: degree 256 (from 2^8 rounds) — below Groebner limit for small tiles
+- **v11**: degree ~31 at 4×4, ~131K at 16×16 — scales with tile size
 
 ### v8 Statistical Results
 
@@ -1450,7 +1461,7 @@ An INT8 matrix-native SPN that runs on actual TensorCore hardware. Every operati
 | Field | GF(251) | CRT(251×241×239×233) = ~3.4B |
 | Tiles/sec (T4) | **1,192M** | 2.6M (scalar), ~250M est. (wmma A100) |
 | Avalanche | 0.499 | 0.504 |
-| Algebraic degree | 256 | 256 |
+| Algebraic degree | **256 (below Groebner limit!)** | **256 (below Groebner limit!)** |
 | TensorCore native | **Yes** (INT8, but 4×4 too small for wmma) | **Yes** (16×16 maps to wmma) |
 | A100 benchmark | N/A | Pending |
 
@@ -1458,7 +1469,9 @@ An INT8 matrix-native SPN that runs on actual TensorCore hardware. Every operati
 
 **What this doesn't answer:** novelty. The architecture is Poseidon with a different field structure. The multi-prime CRT is novel, but the SPN core is established territory. A reviewer familiar with ZK-friendly hashes will recognize the structure immediately.
 
-**The honest framing:** the 4D ball family answers the hardware question directly but sacrifices architectural novelty. It validates that Poseidon-style constructions work on TensorCores, which is useful but not groundbreaking.
+**The algebraic degree weakness:** v5-v8's degree of 256 (2^8 from 8 rounds of squaring) is below the Groebner basis practical limit of ~1000. This is a genuine regression from v3's 65,536. For 4×4 tiles with 8 rounds, an algebraically skilled attacker could potentially solve the polynomial system. v3 achieves degree 65,536 with 16 sequential squaring steps. The trade-off: v5-v8 gains TensorCore compatibility but loses algebraic security margin.
+
+**The honest framing:** the 4D ball family answers the hardware question directly but sacrifices both architectural novelty and algebraic degree margin. It validates that Poseidon-style constructions work on TensorCores, which is useful but not groundbreaking.
 
 The two answers stand independently. The reader can evaluate which matters more for their use case.
 
