@@ -1445,14 +1445,7 @@ An INT8 matrix-native SPN that runs on actual TensorCore hardware. Every operati
 
 **The honest framing:** the 4D ball family answers the hardware question directly but sacrifices architectural novelty. It validates that Poseidon-style constructions work on TensorCores, which is useful but not groundbreaking.
 
-### Which to Submit
-
-Both. They're complementary answers:
-
-- **v3/v11** says: "we designed a novel hash function from physical intuition that eliminates gear-switching and achieves 12-31× throughput improvement. Its GEMM structure is architecturally TensorCore-compatible."
-- **v8** says: "we also built a Poseidon-adjacent construction that runs on actual INT8 TensorCores, with a novel 4-prime CRT for field-size defense."
-
-Together they demonstrate both the research depth (11 versions, from pulleys to quantum wavefunctions) and the practical answer (INT8 GEMMs on TensorCores).
+The two answers stand independently. The reader can evaluate which matters more for their use case.
 
 ---
 
