@@ -1,14 +1,23 @@
 """
-Dreidel Hash v11 — Quantum Wavefunction with Circulant Hamiltonian
+Dreidel Hash v11 — Quantum Wavefunction with State-Coupled Circulant Hamiltonian
 
 v3's dreidel lifted from scalar to quantum wavefunction. Each row of
 the tile constructs a circulant Hamiltonian that evolves the state via
 matrix-vector multiply — full cross-column coupling at every step.
 
+The circulant rotation offset is derived from the current wavefunction
+state in GF(q), coupling the two fields throughout the charging phase.
+Physically: the magnetic field in the accelerator rotates the beam's
+phase as it passes through each section. The rotation angle depends on
+the beam's current energy — field and beam are genuinely coupled, not
+just at the collision point but throughout the entire acceleration.
+
     GF(p): big circle (2^61-1) — wavefunction (charging) lives here
     GF(q): small circle (largest prime < 2^32) — measurement (output) lives here
 
-    Per row: H = circulant(row), position = H @ position + velocity
+    Per row: offset = position[0] mod q mod n
+             H = circulant(row, offset)
+             position = H @ position + velocity
     Release: when collective energy Σ(position²) wraps around GF(q)
     Output:  Vandermonde evaluation with vector ω₂ in GF(q)
 
@@ -37,10 +46,19 @@ def _prepare_input(data) -> List[int]:
     raise TypeError(f"Cannot hash type {type(data).__name__}")
 
 
-def _circulant(row, p):
+def _circulant(row, p, offset=0):
     """Build n×n circulant matrix from row vector in GF(p).
 
-    H[i][j] = row[(j - i) % n]
+    H[i][j] = row[(j - i + offset) % n]
+
+    The offset rotates the circulant structure based on current state.
+    Physically: the magnetic field's phase angle depends on the beam's
+    current energy. Different beam state → different field rotation →
+    different coupling between particles.
+
+    Without offset (v11 original): fixed spectral structure, DFT-diagonalizable.
+    With state-dependent offset: spectral structure varies per step,
+    breaking precomputation of eigenvalues.
 
     Every element of the output depends on every element of the input row.
     """
@@ -48,7 +66,7 @@ def _circulant(row, p):
     H = np.zeros((n, n), dtype=object)
     for i in range(n):
         for j in range(n):
-            H[i, j] = int(row[(j - i) % n]) % p
+            H[i, j] = int(row[(j - i + offset) % n]) % p
     return H
 
 
@@ -104,8 +122,15 @@ def dreidel_hash_v11(
     for r in range(n):
         row = np.array([int(tile[r, j]) for j in range(n)], dtype=object)
 
-        # Build circulant Hamiltonian from input row
-        H = _circulant(row, p)
+        # State-dependent rotation offset — couples GF(p) and GF(q)
+        # throughout the charging phase.
+        # Physically: the magnetic field's phase angle depends on the
+        # beam's current energy. The beam shapes the field that shapes
+        # the beam — genuine field-particle coupling.
+        offset = int(position[0]) % q % n
+
+        # Build circulant Hamiltonian from input row with state-dependent rotation
+        H = _circulant(row, p, offset)
 
         # Damped oscillator
         sq = (position * position) % p
