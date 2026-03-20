@@ -8,7 +8,7 @@ NVCC_FLAGS = -O3 -arch=$(ARCH) --use_fast_math -lineinfo
 #   A100:  make ARCH=sm_80
 #   H100:  make ARCH=sm_90
 
-all: dreidel_hash dreidel_v2 dreidel_v3
+all: dreidel_hash dreidel_v2 dreidel_v3 dreidel_v5
 
 dreidel_hash: dreidel_hash.cu
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
@@ -17,6 +17,9 @@ dreidel_v2: dreidel_v2.cu
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
 dreidel_v3: dreidel_v3.cu
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
+
+dreidel_v5: dreidel_v5.cu
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
 # Generate test vectors from Python reference
@@ -47,7 +50,7 @@ bench: all
 	./dreidel_v3
 
 clean:
-	rm -f dreidel_hash dreidel_v2 dreidel_v3
+	rm -f dreidel_hash dreidel_v2 dreidel_v3 dreidel_v5
 	rm -f test_vectors*.bin
 
 .PHONY: all vectors verify bench clean
