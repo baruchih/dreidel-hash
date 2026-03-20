@@ -381,11 +381,137 @@ Key observations:
 
 ---
 
+## Attack Surface Analysis (v1)
+
+Before optimizing further, we analyzed v1's cryptographic weaknesses. The algebraic structure that makes it TensorCore-friendly is the same structure that makes it attackable.
+
+### Identified Weaknesses
+
+**1. Multiplicative commutativity in ω₁**
+```
+omega1_final = omega1_init × ∏(x_i + 1)  mod p
+```
+The final ω₁ is a product — order doesn't matter. The position chain provides order-sensitivity (depends on intermediate ω₁ values), but the ω₁ itself leaks no ordering information.
+
+**2. Linearity of coefficient building**
+```
+coeffs[j] = Σ(force_i × ω₁_i^(j+1))  mod q
+```
+This is linear in the forces. The Vandermonde is also linear in the coefficients. From forces to output, the entire path is an affine transformation. The only nonlinearity is how inputs map to forces.
+
+**3. No diffusion layer**
+Each input element interacts only with the running state (ω₁, P, C). There is no step where all elements mix simultaneously. The Vandermonde mixes coefficients at the end, but the coefficients themselves are built incrementally.
+
+**4. Algebraic preimage attacks**
+Everything lives in GF(p) and GF(q). An attacker can express the hash as a system of polynomial equations and use Groebner bases, lattice reduction, or resultant methods.
+
+**5. The ω₁ product collision**
+Finding two input vectors where `∏(x_i + 1) mod p` gives the same value reduces to finding two factorizations in GF(p). Birthday attacks on the product space need ~2^30 work, far less than the 2^64 birthday bound.
+
+**6. Predictable release threshold**
+The release condition (`charge + force >= q`) is deterministic and computable by any attacker.
+
+### Core Tension
+
+The algebraic structure that makes it TensorCore-native is what makes it cryptanalyzable. Bitwise hashes use XOR/rotation specifically to destroy algebraic structure — which is why they need CPU ALU.
+
+---
+
+## Version 2: Damped Oscillator Charging Phase
+
+v2 addresses the attack surface by replacing the purely multiplicative charging phase with a **damped oscillator** model. The key operation is a modular inverse (`position⁻¹ mod p`) at every step — nonlinear and discrete-log hard.
+
+### v2 Algorithm
+
+```
+CHARGING PHASE (damped oscillator in GF(p)):
+  position ← x₀ mod p   (or 1 if zero)
+  velocity ← 1
+
+  FOR each (t, x) in enumerate(flat):
+    decel    ← position⁻¹ mod p           # pow(position, p-2, p), Fermat
+    velocity ← (velocity - decel) mod p    # damping
+    position ← (position + velocity + x + t) mod p  # input + index mixing
+
+    coeffs.append(position mod q)
+
+RELEASE:
+  ω₂        ← (coeffs[-1] mod (q-1)) + 1
+  coeff_vec  ← coeffs[-k:]               # last k positions
+
+DREIDEL PHASE:
+  Same as v1 — Vandermonde evaluation in GF(q)
+```
+
+### What Changed
+
+| Attack Surface | v1 | v2 |
+|---|---|---|
+| Multiplicative commutativity | ω₁ chain is commutative | Velocity + index `t` break commutativity |
+| Linearity | Coefficients linear in forces | Modular inverse is nonlinear |
+| Hidden state | None — all state observable | Velocity is a hidden second state |
+| Algebraic structure | Purely multiplicative | Discrete-log hard (modular inverse) |
+| Diffusion | No inter-element mixing | Velocity accumulates history from all prior steps |
+
+### v2 Statistical Results
+
+**Avalanche (10,000 trials):**
+
+| Metric | v1 | v2 |
+|---|---|---|
+| Mean | 0.4989 | 0.4992 |
+| Std | 0.0450 | 0.0443 |
+| Min / Max | 0.336 / 0.656 | 0.344 / 0.656 |
+
+**Per-bit Avalanche Matrix (500 trials × 128 input bits):**
+
+| Metric | v1 | v2 |
+|---|---|---|
+| Cell mean | 0.4998 | 0.4998 |
+| Cell range | [0.412, 0.596] | [0.422, 0.584] |
+| Weak cells | 0/16,384 | 0/16,384 |
+
+**Output Bit Distribution (10,000 samples):**
+
+| Metric | v1 | v2 |
+|---|---|---|
+| Mean P(bit=1) | 0.4995 | 0.5004 |
+| Biased bits | 0/128 | 0/128 |
+
+**Collision test:** 0/50,000 (both versions).
+
+**Avalanche by Input Size:**
+
+| Size | v1 avg | v2 avg | v2 min |
+|---|---|---|---|
+| 1 | 0.498 | 0.497 | 0.234 |
+| 2 | 0.502 | 0.501 | 0.359 |
+| 4 | 0.500 | 0.500 | 0.352 |
+| 8 | 0.501 | 0.501 | 0.398 |
+| 16 | 0.501 | 0.498 | 0.375 |
+| 32 | 0.498 | 0.501 | 0.375 |
+| 64 | 0.500 | 0.504 | 0.375 |
+| 128 | 0.502 | 0.500 | 0.383 |
+
+**Velocity divergence:** for two inputs differing by 1 in one element, the hidden velocity state diverges to 1.51 × 10^18 (p = 2.31 × 10^18) after just 16 steps — nearly fills the entire field.
+
+**Commutativity:** 20/20 random permutations of the same multiset produced distinct hashes.
+
+### v2 Trade-off
+
+The modular inverse `pow(position, p-2, p)` at every step makes v2 ~2.5× slower than v1 per hash. Python's built-in three-argument `pow()` is optimized (binary exponentiation), but it's still 60 modular multiplications per step (since p-2 is 61 bits). On GPU, this maps to 60 `mul_mod_p` calls per element — a significant cost increase.
+
+### Soft Spot
+
+Single-element inputs (size=1) have a minimum avalanche of 0.234 — lower than v1's 0.359 at the same size. The oscillator needs at least 2 steps to diverge meaningfully. For the Pearl use case (4×4 tiles minimum), this is not a concern.
+
+---
+
 ## What Has NOT Been Proven
 
-- **Cryptographic one-wayness** — no inversion attempts have been made. The multiplicative structure of the charging phase may have algebraic shortcuts a skilled cryptanalyst could exploit.
-- **Adversarial collision resistance** — all collision tests used random inputs. An attacker who can *choose* inputs may find structural weaknesses in the charging phase.
-- **Preimage resistance** — can someone craft an input that hashes to a target value?
+- **Cryptographic one-wayness** — the modular inverse adds discrete-log hardness, but no formal proof of one-wayness exists.
+- **Adversarial collision resistance** — all collision tests used random inputs. The coefficient selection (last k positions) may have exploitable structure.
+- **Preimage resistance** — reduced to inverting the damped oscillator in GF(p), which is related to but not identical to the discrete log problem.
 - **No formal security reduction** — established hash functions have proofs or decades of failed attack attempts. This has neither.
 
 The avalanche and distribution results are genuinely strong — comparable to production hash functions. But empirical quality does not equal cryptographic proof.
@@ -394,15 +520,15 @@ The avalanche and distribution results are genuinely strong — comparable to pr
 
 ## Remaining Open Questions
 
-1. **TensorCore optimization** — the current CUDA kernel runs on regular CUDA cores. The Vandermonde phase (4×4 matrix multiply) is too small for TensorCores alone, but batching many evaluations into larger matrices could leverage `wmma` API.
+1. **TensorCore optimization** — the current CUDA kernel runs on regular CUDA cores. The Vandermonde phase (4×4 matrix multiply) is too small for TensorCores alone, but batching many evaluations into larger matrices could leverage `wmma` API. The charging phase bottleneck (sequential, ~95% of compute) needs parallelization via chunk-and-combine or prefix scans.
 
-2. **Formal security analysis** — reduce collision resistance to a known hard problem, or invite cryptanalysis of the charging phase's multiplicative structure.
+2. **v2 CUDA kernel** — the modular inverse adds ~60 `mul_mod_p` calls per element. Need to benchmark whether the GPU can absorb this cost through parallelism.
 
-3. **Comparison on A100/H100** — the T4 benchmark already beats Blake3 on A100. Running Dreidel on A100 would show the true gap.
+3. **Formal security analysis** — reduce collision resistance to a known hard problem (discrete log, factoring). The v2 oscillator structure may be amenable to analysis via dynamical systems over finite fields.
 
-4. **Integration with Pearl** — how does this hash interleave with the actual GEMM computation? Can the charging phase share data already in TensorCore registers?
+4. **Comparison on A100/H100** — the T4 benchmark already beats Blake3 on A100. Running Dreidel on A100 would show the true gap.
 
-5. **Alternative prime choices** — smaller primes that fit in INT8/FP16 could enable direct TensorCore arithmetic at the cost of needing more evaluation points.
+5. **Integration with Pearl** — how does this hash interleave with the actual GEMM computation? Can the charging phase share data already in TensorCore registers?
 
 ---
 
@@ -411,14 +537,16 @@ The avalanche and distribution results are genuinely strong — comparable to pr
 Starting from the physical intuition of pulleys, ropes, and rotating wheels — through Ptolemy's epicycles, a dreidel (סביבון), a gerbil, and Reed-Solomon error correction — we arrived at a hash function built entirely from multiply-add operations over Galois fields.
 
 The implementation journey:
-1. **Python reference** — nailed down the algorithm, resolved open design questions
+1. **Python reference (v1)** — nailed down the algorithm, resolved open design questions
 2. **Statistical analysis** — validated all hash properties empirically (0.499 avalanche, SAC, zero bias)
 3. **C++ verification** — proved the kernel logic matches Python exactly
 4. **CUDA benchmark** — demonstrated **17-21 GB/sec on a T4**, which is **4-10× faster than Blake3 on an A100**
+5. **Attack surface analysis** — identified multiplicative commutativity, linearity, and algebraic structure as weaknesses
+6. **v2 redesign** — damped oscillator with modular inverse breaks commutativity, adds nonlinearity, introduces hidden velocity state. Matches v1's statistical quality with narrower per-bit avalanche range.
 
-The core thesis is validated: **a multiply-add hash function native to GPU arithmetic pipelines crushes a CPU-optimized bitwise hash on the same hardware**, even without TensorCore optimization.
+The core thesis is validated: **a multiply-add hash function native to GPU arithmetic pipelines crushes a CPU-optimized bitwise hash on the same hardware**, even without TensorCore optimization. v2 hardens the design against algebraic attacks at the cost of ~2.5× slower charging phase.
 
 ---
 
 *Design developed in conversation, March 2026.*
-*Implementation and benchmarking: March 2026.*
+*Implementation, benchmarking, and v2 redesign: March 2026.*
