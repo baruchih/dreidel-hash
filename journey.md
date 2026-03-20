@@ -1063,6 +1063,88 @@ The theoretical speedup from scalar to wmma is 50-100× per GEMM (based on publi
 
 ---
 
+## Related Work: ZK-Friendly Hash Functions
+
+After completing the v5/v6/v7 design, we discovered that the Dreidel Hash independently converged on an architecture with deep connections to an established family of cryptographic hash functions designed for zero-knowledge proof systems.
+
+### The ZK-Friendly Hash Family
+
+Traditional hash functions (SHA-256, Blake3) use bitwise operations (XOR, rotation, shifts) that are efficient on CPUs but catastrophically expensive in ZK circuits, which operate natively over finite field arithmetic. This is the exact same problem Pearl faces with TensorCores: bitwise operations don't map to matrix multiply-accumulate hardware.
+
+The ZK community solved this by designing hash functions built entirely from finite field operations — additions, multiplications, and exponentiations over GF(p). The major constructions:
+
+**MiMC** (Albrecht et al., 2016) operates over GF(p) by cubing the state (`x³`), adding a round constant, and repeating. The cubing provides nonlinearity while remaining algebraically simple over the field. The security argument relies on the algebraic degree growing as `3^R` after R rounds, making interpolation attacks infeasible for sufficient rounds.
+
+- Reference: Albrecht, M., Grassi, L., Rechberger, C., Roy, A., Tiessen, T. "MiMC: Efficient Encryption and Cryptographic Hashing with Minimal Multiplicative Complexity." ASIACRYPT 2016.
+- https://eprint.iacr.org/2016/492
+
+**Poseidon** (Grassi et al., 2021) uses a Substitution-Permutation Network over GF(p) with:
+- **AddRoundConstants**: adds fixed constants to the state
+- **SubWords**: applies a nonlinear S-box (`x^α` for suitable α) to state elements
+- **MixLayer**: multiplies the state vector by an MDS (Maximum Distance Separable) matrix
+
+The MDS matrix ensures full diffusion — every output element depends on every input element after one round. This is structurally identical to the Dreidel v5/v7 architecture.
+
+- Reference: Grassi, L., Khovratovich, D., Rechberger, C., Roy, A., Schofnegger, M. "Poseidon: A New Hash Function for Zero-Knowledge Proof Systems." USENIX Security 2021.
+- https://eprint.iacr.org/2019/458
+
+**HADES** (Grassi et al., 2020) is the design strategy underlying Poseidon, using a mix of full rounds (S-box on every state element) and partial rounds (S-box on one element only) to reduce constraint count while maintaining security.
+
+- Reference: Grassi, L., Rechberger, C., Rotaru, D., Scholl, P., Smart, N.P. "MPC-Friendly Symmetric Key Primitives." ACM CCS 2016.
+- https://eprint.iacr.org/2019/1107
+
+**Griffin** and **Anemoi** are newer constructions (2022-2023) that use more complex nonlinear layers for better efficiency in specific proof systems.
+
+### Connection to Dreidel Hash
+
+| Component | Poseidon | Dreidel v5/v7 |
+|---|---|---|
+| Field | GF(p), p ≈ 2^254 (BN254 scalar field) | GF(251), INT8 TensorCore native |
+| State | Vector in GF(p)^t | Matrix in GF(251)^{n×n} |
+| Nonlinear layer | `x^α` (element-wise power map) | `S × S mod p` (matrix squaring) |
+| Diffusion layer | MDS matrix × state vector | Tile matrix × state matrix |
+| Round constants | Fixed, nothing-up-my-sleeve | Fixed, SHA-256 derived |
+| Target hardware | ZK circuits (R1CS, Plonk) | GPU TensorCores (wmma INT8) |
+
+**Key differences:**
+
+1. **Matrix vs vector state.** Poseidon uses a vector state multiplied by a fixed MDS matrix. Dreidel uses a matrix state where the **input tile IS the transformation matrix**. This means the diffusion layer is input-dependent (not fixed), which changes the security analysis.
+
+2. **Matrix squaring vs scalar exponentiation.** Poseidon's S-box is element-wise (`x^α`). Dreidel's nonlinearity is matrix squaring (`S × S`), which provides cross-element mixing within the nonlinear step itself — Poseidon requires the separate MDS multiplication for that.
+
+3. **Field size.** Poseidon uses prime fields of 254+ bits. Dreidel uses GF(251) (8-bit) for TensorCore compatibility. This is a significant security trade-off (see below).
+
+4. **Hardware target.** Poseidon optimizes for algebraic constraint count in ZK proofs. Dreidel optimizes for GPU matrix multiply throughput.
+
+### The Dreidel v3 Contribution
+
+The Dreidel v3 (damped oscillator + Vandermonde evaluation) has **no analog in the ZK-friendly hash literature**. The two-field structure (GF(p) charging → GF(q) Vandermonde), the oscillator dynamics, and the Reed-Solomon connection are original contributions that emerged from the physical intuition of the design process. This design achieves 62 GB/sec on T4 without any connection to SPN architecture.
+
+### Small-Field Security Warning
+
+The discrete logarithm problem in finite fields of small characteristic has seen significant algorithmic advances:
+
+- Barbulescu, R., Gaudry, P., Joux, A., Thomé, E. "A Heuristic Quasi-Polynomial Algorithm for Discrete Logarithm in Finite Fields of Small Characteristic." EUROCRYPT 2014.
+- https://eprint.iacr.org/2014/086
+
+These advances mean that security margins in small fields are narrower than in large-characteristic fields. GF(251) has characteristic 251, which is not in the "small characteristic" regime targeted by these attacks (which focus on GF(2^n) and GF(3^n)), but the field size is far smaller than what Poseidon uses (GF(p) with p ≈ 2^254). The CRT construction (v6/v7) raises the effective field to GF(60491), but this is still much smaller than standard cryptographic fields.
+
+For Pearl's Proof-of-Work application, where the hash needs to resist forgery (not serve as a long-term commitment), the smaller field may be acceptable. For applications requiring standard cryptographic security margins, a larger prime would be needed — at the cost of leaving INT8 TensorCore territory.
+
+### Implications for the Pearl Submission
+
+Referencing MiMC and Poseidon strengthens the submission:
+
+1. **Validation of approach.** The SPN-over-GF(p) architecture has survived years of dedicated cryptanalysis by the ZK/Ethereum community. The Dreidel's convergence on this architecture (from a completely different starting point) is evidence of sound design intuition.
+
+2. **Security framework.** The algebraic attack analysis developed for MiMC (interpolation attacks, GCD attacks) and Poseidon (differential/linear cryptanalysis adapted to GF(p)) provides a ready-made framework for analyzing the Dreidel Hash.
+
+3. **Differentiation.** The Dreidel Hash targets a different hardware platform (GPU TensorCores vs ZK circuits) and uses a different state structure (matrix vs vector). The v3 oscillator design is entirely novel.
+
+4. **Known limitations.** The MiMC community has identified that algebraic degree alone is not sufficient for security — other properties like differential uniformity matter. The Ethereum Foundation's $20,000 collision bounty on MiMC variants shows that even established constructions are still being actively tested.
+
+---
+
 ## What This Is and What It Isn't
 
 **What the Dreidel Hash is:**
