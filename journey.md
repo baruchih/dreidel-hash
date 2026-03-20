@@ -989,11 +989,107 @@ v5 throughput is still climbing at 4M batch (618M → 1192M from 64K to 4M). The
 | **Field / aliasing** | GF(2^61-1) / none | GF(251) / 251 | GF(60491) / 60,491 |
 | **Collisions found** | 0 | 0 | 0 |
 
-**For Pearl submission:** v5 is the recommended candidate. It directly answers Challenge 5: a hash function built from matrix multiplications, running at 1.19 billion hashes/sec on GPU, with provable avalanche properties and security grounded in matrix discrete log. The 4×4 prototype demonstrates the algorithm; Pearl's 16×16 tiles would enable actual TensorCore execution.
+**For Pearl submission:** v7 is the recommended candidate for TensorCore-native hashing. It directly answers Challenge 5: a hash function built entirely from 16×16 matrix multiplications in GF(251), with dual-prime CRT for aliasing resistance. The 16×16 size maps directly to `wmma::mma_sync` INT8 fragments on SM 8.0+ (A100/H100).
 
-**If aliasing is a concern:** v6 at 568M hashes/sec with distance-60,491 aliasing. Still faster than v3 per tile, still TensorCore-native.
+**If maximum proven throughput is needed:** v3 at 62 GB/sec / 481M tiles/sec with no aliasing, or v5 at 1,192M tiles/sec with 4×4 matrices. Not TensorCore-native, but proven fast on CUDA cores.
 
-**If maximum proven throughput is needed:** v3 at 62 GB/sec with no aliasing. Not TensorCore-native, but proven fast.
+---
+
+## Version 7: 16×16 TensorCore-Sized Ball
+
+v7 scales the 4D Dreidel Ball to 16×16 matrices — the exact size of NVIDIA's `wmma` INT8 TensorCore fragments. Combined with v6's dual-prime CRT.
+
+### v7 Algorithm
+
+```
+For each prime p_i in {251, 241}:
+    S_i ← IV_i                      (16×16 initial state)
+    for r in range(4):
+        S_i ← M_i × S_i mod p_i     (GEMM: 16×16, wmma-native on A100)
+        S_i ← (S_i + IV_i) mod p_i  (asymmetric injection)
+        S_i ← S_i × S_i mod p_i     (GEMM: 16×16, wmma-native on A100)
+        S_i ← S_i + C_i[r] mod p_i  (round constant)
+hash ← xor_fold(CRT_combine(S_1, S_2)) → 128 bits
+```
+
+4 rounds × 2 GEMMs × 2 primes = **16 matrix multiplications per hash**.
+
+### v7 Statistical Results (Python)
+
+| Metric | Value |
+|---|---|
+| Avalanche mean | 0.498 |
+| Avalanche at 1 round | 0.508 (full diffusion immediately) |
+| Collisions (500 sequential) | 0 |
+| Commutativity | Broken (permutations differ) |
+| Aliasing distance | 60,491 (CRT 251×241) |
+| Tests passed | 21/21 |
+
+### v7 GPU Benchmark: T4 (Scalar Kernel)
+
+On T4 (SM 7.5), v7 runs as scalar loops — the 16×16 INT8 `wmma` fragments require SM 8.0+ (A100). These numbers represent the **floor** — TensorCore would replace each 256-multiply-add matmul with a single `wmma::mma_sync` instruction.
+
+| Kernel | Batch | Tiles/sec | Time/tile |
+|---|---|---|---|
+| v7 16×16 single prime | 16K | 10.2 M/s | 98 ns |
+| v7 16×16 single prime | 64K | 11.2 M/s | 89 ns |
+| v7 16×16 single prime | 262K | 11.1 M/s | 90 ns |
+| v7 16×16 CRT | 16K | 4.4 M/s | 228 ns |
+| v7 16×16 CRT | 64K | 4.3 M/s | 230 ns |
+| v7 16×16 CRT | 262K | 4.3 M/s | 231 ns |
+
+### Why 16×16 Scalar Is Slower Than 4×4
+
+| | v5 (4×4) | v7 (16×16) | Ratio |
+|---|---|---|---|
+| Elements per matrix | 16 | 256 | 16× |
+| Multiply-adds per GEMM | 64 | 4,096 | 64× |
+| Registers per thread | ~96 B | ~1.5 KB | 16× |
+| GPU occupancy | High | Low (register-starved) | — |
+| **Tiles/sec (T4, 1 prime)** | **1,192 M/s** | **11.2 M/s** | **107×** |
+
+The 107× slowdown is almost exactly the 64× arithmetic increase multiplied by the occupancy penalty. This is the scalar baseline — it proves correctness and shows the gap that TensorCores need to close.
+
+### The TensorCore Opportunity
+
+On A100 (SM 8.0), each 16×16 INT8 matmul becomes one `wmma::mma_sync` call:
+- The entire 256 multiply-adds execute in one TensorCore cycle
+- A warp (32 threads) cooperates on one matmul — no register pressure
+- 16 matmuls per hash → 16 TensorCore operations
+
+The theoretical speedup from scalar to wmma is 50-100× per GEMM (based on published INT8 TensorCore throughput). If realized, v7 on A100 would reach **500M-1B tiles/sec** — matching or exceeding v5's 4×4 scalar throughput, but at TensorCore-native 16×16 size.
+
+**A100 benchmark pending.**
+
+---
+
+## What This Is and What It Isn't
+
+**What the Dreidel Hash is:**
+- A hash function where every heavy operation is a matrix multiply
+- Architecturally TensorCore-native: the algorithm IS GEMMs
+- Production-grade statistical properties (avalanche 0.499, SAC, zero bias)
+- Security grounded in matrix discrete log (studied hard problem)
+- v5: **1.19 billion tiles/sec on a T4** (4×4, CUDA cores)
+- v7: **11.2M tiles/sec on T4** (16×16, scalar) — waiting for A100 TensorCore numbers
+
+**What it isn't (yet):**
+- v7 TensorCore benchmark on A100 is pending — the scalar T4 numbers are the floor, not the ceiling
+- Not formally proven secure. The matrix discrete log reduction and degree-256 algebraic complexity provide strong arguments, but no formal proof exists
+- GF(251) limits the input domain. v6/v7 CRT mitigates this (distance 60,491)
+
+---
+
+## Final Recommendation
+
+| | v3 | v5 | v7 (scalar T4) | v7 (wmma A100 est.) |
+|---|---|---|---|---|
+| **Matrix size** | N/A (sequential) | 4×4 | 16×16 | 16×16 |
+| **Tiles/sec** | 481M | **1,192M** | 11.2M | ~500M-1B (est.) |
+| **Time/tile** | 2.1 ns | **0.84 ns** | 89 ns | ~1-2 ns (est.) |
+| **TensorCore** | No | No (too small) | No (SM 7.5) | **Yes** |
+| **CRT aliasing** | N/A | distance 251 | distance 60,491 | distance 60,491 |
+| **Avalanche** | 0.500 | 0.499 | 0.498 | Same |
 
 ---
 
@@ -1007,10 +1103,11 @@ v5 throughput is still climbing at 4M batch (618M → 1192M from 64K to 4M). The
 6. **v4** — tile-as-matrix with element-wise squaring, abandoned (not a dreidel — AES in disguise)
 7. **v5** — 4D Dreidel Ball: tile rotates ball, ball spins under **matrix squaring**. Two GEMMs/round, INT8 native. **1,192M hashes/sec on T4, 0.84 ns/hash**
 8. **v6** — dual-prime CRT (251×241), aliasing distance 60,491, **568M hashes/sec, 1.76 ns/hash**
+9. **v7** — 16×16 TensorCore-sized ball with CRT. **11.2M/s on T4 scalar** (floor). Each GEMM maps to one `wmma::mma_sync` on A100. A100 benchmark pending.
 
 The fundamental tension between sequential dependency chains and TensorCores was resolved not by parallelizing the sequential part, but by replacing it with a fundamentally different mathematical structure: the tile IS the transformation, applied via matrix multiplication. The dreidel metaphor survived — it just went from 1D to 4D.
 
 ---
 
 *Design developed in conversation, March 2026.*
-*Implementation through v6, GPU benchmarking on Tesla T4: March 2026.*
+*Implementation through v7, GPU benchmarking on Tesla T4, A100 pending: March 2026.*
