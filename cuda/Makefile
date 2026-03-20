@@ -2,27 +2,52 @@ NVCC       = nvcc
 ARCH      ?= sm_70
 NVCC_FLAGS = -O3 -arch=$(ARCH) --use_fast_math -lineinfo
 
-# For specific GPUs:
+# GPU targets:
 #   V100:  make ARCH=sm_70
+#   T4:    make ARCH=sm_75
 #   A100:  make ARCH=sm_80
 #   H100:  make ARCH=sm_90
 
-all: dreidel_hash
+all: dreidel_hash dreidel_v2 dreidel_v3
 
 dreidel_hash: dreidel_hash.cu
 	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
-# Generate test vectors from Python reference, then verify
-verify: dreidel_hash test_vectors.bin
-	./dreidel_hash --verify
+dreidel_v2: dreidel_v2.cu
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
 
-test_vectors.bin:
+dreidel_v3: dreidel_v3.cu
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
+
+# Generate test vectors from Python reference
+vectors:
 	cd .. && python generate_test_vectors.py
 
-bench: dreidel_hash
+# Verify all versions
+verify: all vectors
+	./dreidel_hash --verify
+	./dreidel_v2 --verify
+	./dreidel_v3 --verify
+
+# Benchmark all versions
+bench: all
+	@echo "============================================================"
+	@echo "  v1 (multiplicative charging, 2.5 ops/byte)"
+	@echo "============================================================"
 	./dreidel_hash
+	@echo ""
+	@echo "============================================================"
+	@echo "  v2 (modular inverse, 8.1 ops/byte)"
+	@echo "============================================================"
+	./dreidel_v2
+	@echo ""
+	@echo "============================================================"
+	@echo "  v3 (squaring, 0.75 ops/byte)"
+	@echo "============================================================"
+	./dreidel_v3
 
 clean:
-	rm -f dreidel_hash test_vectors.bin
+	rm -f dreidel_hash dreidel_v2 dreidel_v3
+	rm -f test_vectors*.bin
 
-.PHONY: all verify bench clean
+.PHONY: all vectors verify bench clean

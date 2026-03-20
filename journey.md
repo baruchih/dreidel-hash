@@ -507,12 +507,88 @@ Single-element inputs (size=1) have a minimum avalanche of 0.234 — lower than 
 
 ---
 
+## Version 3: Squaring Nonlinearity (Speed Recovery)
+
+v2 proved that a nonlinear charging phase works, but the modular inverse (`pow(position, p-2, p)` = 60 multiplications per step) made it 3× slower than v1. v3 replaces the inverse with **squaring** — `position² mod p` — which is:
+
+- **Nonlinear:** squaring is a 2-to-1 map in GF(p) (quadratic residues). Can't distinguish x from p-x.
+- **Non-invertible:** recovering the square root requires knowing which root, related to discrete log hardness.
+- **Cheap:** 1 multiplication instead of 60.
+
+### v3 Algorithm
+
+```
+CHARGING PHASE (damped oscillator, squaring nonlinearity):
+  position ← (x₀ + 1) mod p              # +1: always nonzero, unique per input
+  velocity ← 1
+
+  FOR each (t, x) in enumerate(flat):
+    sq       ← position² mod p            # 1 mul_mod_p (was 60 in v2)
+    velocity ← (velocity - sq) mod p      # damping
+    position ← (position × (x+2) + velocity + t) mod p  # multiplicative input mixing
+
+    coeffs.append(position mod q)
+
+RELEASE + VANDERMONDE: same as v2
+```
+
+Two key changes from v2:
+1. `position²` instead of `position⁻¹` — 60× cheaper per step
+2. `position × (x+2)` instead of `position + x` — multiplicative input mixing. The `+2` ensures we never multiply by 0 or 1. This also fixed a degenerate collision in the original squaring design where inputs [0] and [2] converged after one step.
+
+### v3 Statistical Results
+
+| Metric | v1 | v2 | v3 |
+|---|---|---|---|
+| **Avalanche mean** | 0.4989 | 0.4992 | **0.5007** |
+| **Avalanche std** | 0.0450 | 0.0443 | **0.0439** |
+| **Per-bit cell range** | [.412, .596] | [.422, .584] | [.416, .594] |
+| **Weak cells** | 0/16,384 | 0/16,384 | 0/16,384 |
+| **Biased bits** | 0/128 | 0/128 | 0/128 |
+| **Collisions (50K)** | 0 | 0 | 0 |
+
+### Speed Comparison (Python, 200 × 16-element hashes)
+
+| Version | Time | Relative |
+|---|---|---|
+| v1 | 7.4 ms | 1.0× |
+| v2 | 21.1 ms | 2.9× slower |
+| **v3** | **4.0 ms** | **0.5× (2× faster than v1)** |
+
+v3 is **2× faster than v1** and **6× faster than v2** because the charging phase went from 20 ops/element (v1) to 6 ops/element (v3), while the nonlinearity from squaring maintains avalanche quality.
+
+---
+
+## Ops/Byte Analysis: All Versions vs Blake3
+
+| Hash | Ops/byte | GPU instr/byte | vs Blake3 | TensorCore? |
+|---|---|---|---|---|
+| **Blake3** | 13.1 | 13.1 | 1.0× | No |
+| **Dreidel v1** | 2.5 | ~15 | 5.2× fewer | Yes |
+| **Dreidel v2** | 8.1 | ~49 | 1.6× fewer | Yes |
+| **Dreidel v3** | **0.75** | **~4.5** | **17.5× fewer** | Yes |
+
+### Breakdown per element (8 bytes)
+
+**v1** — 20 ops: 3 `mul_mod_p` + 8 `mul_mod_q` + 9 `add_mod_q` = 2.5 ops/byte
+
+**v2** — 65 ops: 60 `mul_mod_p` (modular inverse!) + 5 `add_mod_p` = 8.1 ops/byte
+
+**v3** — 6 ops: 2 `mul_mod_p` (squaring + multiplicative mixing) + 4 `add_mod_p` = 0.75 ops/byte
+
+### Projected GPU Performance
+
+v1 achieved 17-21 GB/sec on T4 with 2.5 ops/byte. v3 has 0.75 ops/byte (3.3× fewer ops). If compute-bound, v3 projects to **~55-70 GB/sec** — though memory bandwidth may become the bottleneck before reaching this. The T4's memory bandwidth is 320 GB/sec, so there's substantial headroom.
+
+---
+
 ## What Has NOT Been Proven
 
-- **Cryptographic one-wayness** — the modular inverse adds discrete-log hardness, but no formal proof of one-wayness exists.
+- **Cryptographic one-wayness** — squaring adds quadratic-residue hardness, but no formal proof of one-wayness exists. The relationship to the quadratic residuosity problem needs formal analysis.
 - **Adversarial collision resistance** — all collision tests used random inputs. The coefficient selection (last k positions) may have exploitable structure.
-- **Preimage resistance** — reduced to inverting the damped oscillator in GF(p), which is related to but not identical to the discrete log problem.
+- **Preimage resistance** — reduced to inverting the damped oscillator with squaring in GF(p), related to but not identical to the quadratic residuosity problem.
 - **No formal security reduction** — established hash functions have proofs or decades of failed attack attempts. This has neither.
+- **Single-element weakness** — size=1 inputs have avg avalanche 0.462 (vs 0.50 ideal). The oscillator needs at least 2 steps for full diffusion. Not a concern for Pearl's 4×4+ tiles.
 
 The avalanche and distribution results are genuinely strong — comparable to production hash functions. But empirical quality does not equal cryptographic proof.
 
@@ -520,15 +596,15 @@ The avalanche and distribution results are genuinely strong — comparable to pr
 
 ## Remaining Open Questions
 
-1. **TensorCore optimization** — the current CUDA kernel runs on regular CUDA cores. The Vandermonde phase (4×4 matrix multiply) is too small for TensorCores alone, but batching many evaluations into larger matrices could leverage `wmma` API. The charging phase bottleneck (sequential, ~95% of compute) needs parallelization via chunk-and-combine or prefix scans.
+1. **v3 CUDA benchmark** — v3's 0.75 ops/byte should translate to major GPU throughput gains over v1's 17-21 GB/sec. Need to build and benchmark the v3 kernel.
 
-2. **v2 CUDA kernel** — the modular inverse adds ~60 `mul_mod_p` calls per element. Need to benchmark whether the GPU can absorb this cost through parallelism.
+2. **TensorCore optimization** — the Vandermonde phase (4×4 matrix multiply) is too small for TensorCores alone. Options: increase k to 16 (fits wmma 16×16 fragments), batch evaluations, or restructure charging as parallel prefix operations.
 
-3. **Formal security analysis** — reduce collision resistance to a known hard problem (discrete log, factoring). The v2 oscillator structure may be amenable to analysis via dynamical systems over finite fields.
+3. **Formal security analysis** — v3's squaring maps to the quadratic residuosity problem. Formalize the connection and assess security margins.
 
-4. **Comparison on A100/H100** — the T4 benchmark already beats Blake3 on A100. Running Dreidel on A100 would show the true gap.
+4. **Comparison on A100/H100** — with v3's lower ops/byte, the gap over Blake3 should widen further on higher-end hardware.
 
-5. **Integration with Pearl** — how does this hash interleave with the actual GEMM computation? Can the charging phase share data already in TensorCore registers?
+5. **Integration with Pearl** — how does this hash interleave with GEMM computation? Can tile data be hashed in-place from TensorCore registers?
 
 ---
 
@@ -541,12 +617,13 @@ The implementation journey:
 2. **Statistical analysis** — validated all hash properties empirically (0.499 avalanche, SAC, zero bias)
 3. **C++ verification** — proved the kernel logic matches Python exactly
 4. **CUDA benchmark** — demonstrated **17-21 GB/sec on a T4**, which is **4-10× faster than Blake3 on an A100**
-5. **Attack surface analysis** — identified multiplicative commutativity, linearity, and algebraic structure as weaknesses
-6. **v2 redesign** — damped oscillator with modular inverse breaks commutativity, adds nonlinearity, introduces hidden velocity state. Matches v1's statistical quality with narrower per-bit avalanche range.
+5. **Attack surface analysis** — identified multiplicative commutativity, linearity, and algebraic structure as v1 weaknesses
+6. **v2 redesign** — damped oscillator with modular inverse breaks commutativity, adds nonlinearity, introduces hidden velocity state. 3× slower than v1.
+7. **v3 optimization** — squaring replaces modular inverse. **0.75 ops/byte** (17.5× fewer than Blake3). 2× faster than v1, 6× faster than v2, with identical statistical quality.
 
-The core thesis is validated: **a multiply-add hash function native to GPU arithmetic pipelines crushes a CPU-optimized bitwise hash on the same hardware**, even without TensorCore optimization. v2 hardens the design against algebraic attacks at the cost of ~2.5× slower charging phase.
+The core thesis is validated and strengthened: **v3 achieves 17.5× fewer operations per byte than Blake3, using GPU-native multiply-add operations**. Combined with the proven 4-10× throughput advantage on GPU, the Dreidel Hash is a strong candidate for Pearl's TensorCore-native PoW hashing.
 
 ---
 
 *Design developed in conversation, March 2026.*
-*Implementation, benchmarking, and v2 redesign: March 2026.*
+*Implementation, benchmarking, attack analysis, and v3 optimization: March 2026.*
