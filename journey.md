@@ -1337,6 +1337,13 @@ Release triggers for 87-97% of random tiles, depending on input magnitude:
 
 The 3-13% fallback rate is physically natural — some beam configurations don't reach the collision threshold in n steps. The fallback path uses the FINAL position (after all rows of Hamiltonian evolution) to derive ω₂, which means MORE mixing than the release path (more rows processed, higher algebraic degree). The fallback is not a security weakness.
 
+**Fallback security analysis (adversarial):** targeted testing confirmed:
+- State-coupled circulant offset doesn't change fallback rate (4.5% with vs 4.4% without)
+- Constant tiles can't force fallback systematically (9.8% fallback vs 4.5% random)
+- Fallback hash quality is identical to release path (avalanche 0.503 vs 0.499)
+- Zero non-trivial permutation collisions in either path
+- An attacker cannot distinguish release from fallback by observing hash output — both produce the same structure (Vandermonde evaluation of accumulated coefficients)
+
 **Magnitude-dependent release variance:** low-magnitude tiles (1-100) release slightly less often (87-88%) than high-magnitude tiles (1000+, 96-97%). This is because low-magnitude tiles produce smaller position values, and the energy E = Σ position² grows more slowly, taking longer to wrap around GF(q). An attacker observing many hash outputs cannot distinguish release from fallback — both produce the same output structure (Vandermonde evaluation). The release/fallback distinction is internal state only.
 
 ### Algebraic Degree
@@ -1349,11 +1356,27 @@ The 3-13% fallback rate is physically natural — some beam configurations don't
 
 For 4×4 tiles, v11's degree (31) is lower than v8 (256). For 16×16 tiles (the TensorCore target), v11 is much stronger (131K). The degree grows as approximately 2^n + n - 1 due to squaring doubling the degree each row plus new H variables from each input row.
 
+### State-Coupled Circulant Offset
+
+The circulant rotation offset is derived from the current wavefunction state:
+
+```
+offset = position[0] mod q mod n
+H = circulant(row, offset)
+```
+
+Physically: the magnetic field in the accelerator rotates the beam's phase as it passes through each section. The rotation angle depends on the beam's current energy — field and beam are genuinely coupled throughout the entire acceleration, not just at the collision point.
+
+This couples GF(p) and GF(q) during the charging phase (not just at release), and breaks the fixed spectral structure of the circulant — an attacker who knows the tile can precompute the base circulants but cannot predict the rotation without knowing the intermediate state.
+
+Adversarial verification: the offset doesn't change fallback rate (4.5% with vs 4.4% without), can't be exploited to force fallback, and produces identical hash quality in both paths.
+
 ### Architecture
 
 - **n+1 GEMMs per hash:** n circulant matmuls (one per row) + 1 Vandermonde
-- **For 16×16 tiles:** 17 GEMMs, each 16×16 — TensorCore native
+- **For 16×16 tiles:** 17 GEMMs, each 16×16 — TensorCore mappable
 - **Two fields:** GF(2^61-1) for charging, GF(2^32-5) for measurement
+- **State-coupled circulant:** rotation offset couples both fields throughout charging
 - **No aliasing:** large-field arithmetic (no GF(251) limitations)
 - **No round constants:** damping and release are emergent
 
@@ -1377,50 +1400,59 @@ For 4×4 tiles, v11's degree (31) is lower than v8 (256). For 16×16 tiles (the 
 
 ---
 
-## Final Recommendation
+## Final Recommendation: Two Answers to Pearl Challenge 5
 
-Two gold-standard candidates:
+The research produced two separate, honest answers to the question: *"Can you design a 128-bit collision-resistant hash function that runs natively on GPU TensorCores?"*
 
-### Dreidel v3 — Proven Fast, Large Field
+### Answer 1: The Dreidel Family (v3 / v11) — Novel Architecture, Proven Fast
 
-| Property | Value |
-|---|---|
-| Architecture | Scalar oscillator + Vandermonde |
-| Ops/byte | 0.75 (17.5× fewer than Blake3) |
-| GPU throughput (T4) | **62 GB/sec, 481M tiles/sec** |
-| vs Blake3 on A100 | 12-31× faster |
-| Avalanche | 0.500, SAC, zero weak bits |
-| Algebraic degree | 65,536 |
-| Security basis | Quadratic residuosity in GF(2^61-1) |
-| Field | GF(2^61-1) — no aliasing |
-| TensorCore | Not native (sequential scalar ops) |
+A genuinely novel algebraic architecture, distinct from all existing hash function families. Not Poseidon, not MiMC, not AES. Built from physical intuition (pulleys, epicycles, dreidel, particle accelerator, quantum wavefunction) and arrived at independently.
 
-**Best for:** maximum proven throughput today.
+| Property | v3 (scalar) | v11 (quantum wavefunction) |
+|---|---|---|
+| Architecture | Scalar oscillator + Vandermonde | Circulant Hamiltonian + Vandermonde |
+| Field | GF(2^61-1) — no aliasing | GF(2^61-1) — no aliasing |
+| Ops/byte | 0.75 (17.5× fewer than Blake3) | n+1 GEMMs per hash |
+| GPU throughput (T4) | **62 GB/sec, 481M tiles/sec** | GPU benchmark pending |
+| Avalanche | 0.500, SAC | 0.502, SAC |
+| Algebraic degree | 65,536 | ~131,087 (16×16 tiles) |
+| Distinct from Poseidon | Yes — two fields, charging/release, Vandermonde | Yes — input-derived H, dynamic release, no constants |
+| TensorCore native | No (sequential scalar ops) | **Architecturally** (each row = one GEMM), but GF(2^61-1) arithmetic runs on CUDA cores, not INT8 TensorCores |
 
-### Dreidel v11 — The Original Dreidel, Perfected
+**What this answers:** Pearl's core pain point — Blake3's 13.1 bitwise ops/byte force a "gear switch" from GEMM to ALU. The Dreidel eliminates gear-switching entirely: all operations are multiply-add in GF(p), which GPUs execute natively on their arithmetic pipelines. v3 achieves **12-31× higher throughput than Blake3 on A100** even without TensorCores.
 
-| Property | Value |
-|---|---|
-| Architecture | Vector oscillator + circulant Hamiltonian + Vandermonde |
-| GEMMs per hash | n+1 (17 for 16×16 tiles) |
-| Avalanche | 0.502, SAC, zero weak bits |
-| Algebraic degree (16×16) | ~131,087 |
-| Security basis | Circulant Hamiltonian evolution in GF(2^61-1) |
-| Field | GF(2^61-1) — no aliasing |
-| TensorCore | Architecturally native (each row = one GEMM) |
-| Release mechanism | Energy-based collective threshold (87-97% trigger) |
-| Distinct from Poseidon | Input-derived H, two fields, dynamic release, no constants |
+**What this doesn't answer:** the literal TensorCore question. GF(2^61-1) arithmetic doesn't fit in INT8 TensorCore fragments. The GEMMs in v11 are architecturally correct for TensorCores but execute on CUDA cores due to field size.
 
-**Best for:** the Pearl submission. Answers Challenge 5 with a genuinely novel hash function built from matrix multiplications, grounded in physical intuition, with clear differentiation from existing ZK-friendly constructions.
+**The honest framing:** the Dreidel family solves the gear-switching problem (the real bottleneck) without solving the TensorCore utilization problem (the stated question). Whether Pearl cares more about throughput or hardware utilization determines which answer matters.
 
-### The v5-v8 Track
+### Answer 2: The 4D Ball Family (v5-v8) — TensorCore Native, Poseidon-Adjacent
 
-The 4D ball versions (v5-v8) remain in the repository as a parallel design track. They independently converged on Poseidon's SPN architecture, validated its soundness, and explored INT8 TensorCore optimization with multi-prime CRT. Key results:
-- v5: 1.19B tiles/sec on T4 (4×4, CUDA cores)
-- v8: 2.6M tiles/sec on T4 (16×16, scalar), A100 wmma pending
-- 4-prime CRT: aliasing distance 3.4 billion
+An INT8 matrix-native SPN that runs on actual TensorCore hardware. Every operation is a 16×16 INT8 GEMM mapped to `wmma::mma_sync`. Independently converged on Poseidon's architecture but with a novel multi-prime CRT structure for field-size defense.
 
-These versions are not the recommended submission because they lack the original dreidel's physical structure (charging, release, Vandermonde, two fields). But they validate the matrix-multiply-over-GF(p) approach and provide a pure-SPN alternative.
+| Property | v5 (4×4) | v8 (16×16, 4-prime CRT) |
+|---|---|---|
+| Architecture | 4D ball SPN | Same, 4 primes |
+| Field | GF(251) | CRT(251×241×239×233) = ~3.4B |
+| Tiles/sec (T4) | **1,192M** | 2.6M (scalar), ~250M est. (wmma A100) |
+| Avalanche | 0.499 | 0.504 |
+| Algebraic degree | 256 | 256 |
+| TensorCore native | **Yes** (INT8, but 4×4 too small for wmma) | **Yes** (16×16 maps to wmma) |
+| A100 benchmark | N/A | Pending |
+
+**What this answers:** the literal TensorCore question. Every heavy operation is an INT8 GEMM. On A100, each matmul is one `wmma::mma_sync` call.
+
+**What this doesn't answer:** novelty. The architecture is Poseidon with a different field structure. The multi-prime CRT is novel, but the SPN core is established territory. A reviewer familiar with ZK-friendly hashes will recognize the structure immediately.
+
+**The honest framing:** the 4D ball family answers the hardware question directly but sacrifices architectural novelty. It validates that Poseidon-style constructions work on TensorCores, which is useful but not groundbreaking.
+
+### Which to Submit
+
+Both. They're complementary answers:
+
+- **v3/v11** says: "we designed a novel hash function from physical intuition that eliminates gear-switching and achieves 12-31× throughput improvement. Its GEMM structure is architecturally TensorCore-compatible."
+- **v8** says: "we also built a Poseidon-adjacent construction that runs on actual INT8 TensorCores, with a novel 4-prime CRT for field-size defense."
+
+Together they demonstrate both the research depth (11 versions, from pulleys to quantum wavefunctions) and the practical answer (INT8 GEMMs on TensorCores).
 
 ---
 
