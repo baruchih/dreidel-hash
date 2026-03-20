@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# CUDA build artifacts
+cuda/dreidel_hash
+cuda/dreidel_v2
+cuda/dreidel_v3
+cuda/dreidel_all
+*.o
+*.a
+
+# Test vectors (generated, not source)
+cuda/test_vectors*.bin
+test_vectors*.bin
+
+# IDE / OS
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Virtual environments
+.venv/
+venv/
+env/
