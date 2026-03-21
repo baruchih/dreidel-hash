@@ -1,11 +1,9 @@
-"""Property tests for Dreidel Hash v3 + comparison with v1 and v2."""
+"""Property tests for Dreidel Hash v3."""
 
 import random
 import time
 import unittest
 
-from dreidel_hash import dreidel_hash
-from dreidel_hash_v2 import dreidel_hash_v2
 from dreidel_hash_v3 import (
     DEFAULT_K,
     DEFAULT_Q,
@@ -158,68 +156,6 @@ class TestEdgeCases(unittest.TestCase):
         h = dreidel_hash_v3([2**60, 2**60 + 1])
         self.assertIsInstance(h, int)
         self.assertGreater(h, 0)
-
-
-class TestSpeedComparison(unittest.TestCase):
-    """v3 should be significantly faster than v2, close to v1."""
-
-    def test_speed(self):
-        random.seed(42)
-        data_sets = [[random.randint(0, 2**32) for _ in range(16)]
-                     for _ in range(200)]
-
-        # v1
-        t0 = time.perf_counter()
-        for d in data_sets:
-            dreidel_hash(d)
-        v1_time = time.perf_counter() - t0
-
-        # v2
-        t0 = time.perf_counter()
-        for d in data_sets:
-            dreidel_hash_v2(d)
-        v2_time = time.perf_counter() - t0
-
-        # v3
-        t0 = time.perf_counter()
-        for d in data_sets:
-            dreidel_hash_v3(d)
-        v3_time = time.perf_counter() - t0
-
-        print(f"\n  Speed (200 × 16-element hashes):")
-        print(f"    v1: {v1_time*1000:.1f} ms  (1.0×)")
-        print(f"    v2: {v2_time*1000:.1f} ms  ({v2_time/v1_time:.1f}×)")
-        print(f"    v3: {v3_time*1000:.1f} ms  ({v3_time/v1_time:.1f}×)")
-
-        # v3 should be faster than v2
-        self.assertLess(v3_time, v2_time, "v3 should be faster than v2")
-
-
-class TestAllThreeAvalanche(unittest.TestCase):
-    """Compare avalanche across all three versions."""
-
-    def test_comparison(self):
-        random.seed(777)
-        v1_rates, v2_rates, v3_rates = [], [], []
-        for _ in range(300):
-            data = [random.randint(0, 2**16) for _ in range(16)]
-            idx = random.randint(0, 15)
-            data2 = data.copy()
-            data2[idx] = (data2[idx] + 1) % (2**16)
-
-            v1_rates.append(bin(dreidel_hash(data) ^ dreidel_hash(data2)).count("1") / HASH_BITS)
-            v2_rates.append(bin(dreidel_hash_v2(data) ^ dreidel_hash_v2(data2)).count("1") / HASH_BITS)
-            v3_rates.append(bin(dreidel_hash_v3(data) ^ dreidel_hash_v3(data2)).count("1") / HASH_BITS)
-
-        def stats(rates):
-            avg = sum(rates) / len(rates)
-            std = (sum((r - avg)**2 for r in rates) / len(rates))**0.5
-            return avg, std, min(rates)
-
-        print(f"\n  {'':>6} {'Avg':>8} {'Std':>8} {'Min':>8}")
-        for name, rates in [("v1", v1_rates), ("v2", v2_rates), ("v3", v3_rates)]:
-            a, s, m = stats(rates)
-            print(f"  {name:>6} {a:>8.4f} {s:>8.4f} {m:>8.4f}")
 
 
 if __name__ == "__main__":

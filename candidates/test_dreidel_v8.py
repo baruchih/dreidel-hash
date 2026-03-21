@@ -8,8 +8,6 @@ from dreidel_hash_v8 import (
     dreidel_hash_v8, dreidel_hash_v8_hex,
     PRIMES, PRODUCT, HASH_BITS,
 )
-from dreidel_hash_v5 import dreidel_hash_v5
-from dreidel_hash_v7 import dreidel_hash_v7
 
 
 class TestDeterminism(unittest.TestCase):
@@ -123,37 +121,18 @@ class TestEdgeCases(unittest.TestCase):
         self.assertGreater(dreidel_hash_v8([0] * 256), 0)
 
 
-class TestVersionComparison(unittest.TestCase):
-    def test_aliasing_progression(self):
-        """Show aliasing distance improvement across versions."""
-        print("\n  Aliasing progression:")
-        pairs = [(0, 251), (0, 60491), (0, PRODUCT)]
-        labels = ["dist 251", "dist 60491", f"dist {PRODUCT}"]
+class TestAliasing(unittest.TestCase):
+    def test_aliasing_at_product(self):
+        """v8 aliases at PRODUCT distance."""
+        h0 = dreidel_hash_v8([0])
+        h_prod = dreidel_hash_v8([PRODUCT])
+        self.assertEqual(h0, h_prod)
 
-        for (a, b), label in zip(pairs, labels):
-            v5_match = dreidel_hash_v5([a]) == dreidel_hash_v5([b])
-            v7_match = dreidel_hash_v7([a]) == dreidel_hash_v7([b])
-            v8_match = dreidel_hash_v8([a]) == dreidel_hash_v8([b])
-            print(f"    {label:>20}: v5={'Y' if v5_match else 'N'}  "
-                  f"v7={'Y' if v7_match else 'N'}  "
-                  f"v8={'Y' if v8_match else 'N'}")
-
-    def test_speed(self):
-        random.seed(42)
-        data_sets = [[random.randint(0, 250) for _ in range(256)]
-                     for _ in range(20)]
-
-        t0 = time.perf_counter()
-        for d in data_sets: dreidel_hash_v7(d)
-        v7_t = time.perf_counter() - t0
-
-        t0 = time.perf_counter()
-        for d in data_sets: dreidel_hash_v8(d)
-        v8_t = time.perf_counter() - t0
-
-        print(f"\n  Speed (20 × 16×16 hashes):")
-        print(f"    v7 (2 primes): {v7_t*1000:.1f} ms")
-        print(f"    v8 (4 primes): {v8_t*1000:.1f} ms  ({v8_t/v7_t:.1f}×)")
+    def test_no_aliasing_at_251(self):
+        """v8 should NOT alias at distance 251 (CRT fixes this)."""
+        h0 = dreidel_hash_v8([0])
+        h251 = dreidel_hash_v8([251])
+        self.assertNotEqual(h0, h251)
 
 
 if __name__ == "__main__":
