@@ -34,7 +34,7 @@ Degree values in **bold** indicate potential concern: 16 is well below the Groeb
 | **Algebraic degree** | 65,536 | 256 | ~131K (16x16) |
 | **Field** | GF(2^61) | GF(3.4B) CRT | GF(2^61) |
 | **Aliasing** | None | dist 3.4B | None |
-| **GPU tier** | CUDA | TensorCore (untested) | CUDA |
+| **Designed target** | CUDA | TensorCore (untested) | CUDA |
 | **Structure** | Two-field oscillator | Poseidon-adjacent | Circulant Hamiltonian |
 
 *v8 on T4 runs on scalar CUDA cores. 16x16 INT8 wmma needs A100 -- not yet benchmarked.

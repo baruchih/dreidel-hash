@@ -10,7 +10,7 @@ Let me be very honest about this:
 1. I am no cryptographer or mathematician
 2. I never created a hash algorithm or tried to break one
 3. I was not familiar before this project with terms like avalanche, weak cells, etc
-4. This entire project was a 6 hour detour while waiting for some models that I train for Substrata to finish
+4. This entire project was a ~6 hour detour while waiting for some models that I train for Substrata to finish
 5. It started as a casual conversation with Claude about Pearl's tweet that I saw that day
 6. I worked with Claude Code on this. I did not review the code deeply. I suspect that there are security gaps
 7. My working assumption is that this is breakable
@@ -33,7 +33,7 @@ No formal proof of security exists for any version. The avalanche and collision 
 | **Avalanche** | 0.500 | 0.504 | 0.502 |
 | **Algebraic degree** | 65,536 | 256 | ~131K |
 | **Field** | GF(2^61) | GF(3.4B) CRT | GF(2^61) |
-| **GPU tier** | CUDA | TensorCore (untested) | CUDA |
+| **Designed target** | CUDA | TensorCore (untested) | CUDA |
 | **Structure** | Two-field oscillator | Poseidon-adjacent | Circulant Hamiltonian |
 
 *v8 on T4 runs on scalar CUDA cores. 16x16 INT8 wmma needs A100.
