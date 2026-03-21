@@ -105,6 +105,10 @@ class TestEdgeCases(unittest.TestCase):
     def test_large_values(self):
         self.assertGreater(dreidel_hash_v11([2**60, 2**60 + 1]), 0)
 
+    def test_oversized_input_raises(self):
+        with self.assertRaises(ValueError):
+            dreidel_hash_v11(list(range(100)))
+
 
 class TestNoAliasing(unittest.TestCase):
     def test_no_small_field_alias(self):

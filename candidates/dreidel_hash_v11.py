@@ -95,11 +95,17 @@ def dreidel_hash_v11(
     if not flat:
         return 0
 
+    if len(flat) > n * n:
+        raise ValueError(
+            f"Input has {len(flat)} elements but tile size is {n}x{n} ({n*n} max). "
+            f"v11 hashes fixed-size tiles, not arbitrary-length data."
+        )
+
     k = n
 
-    # Build tile
+    # Build tile (pad with zeros if shorter than n*n)
     tile = np.zeros((n, n), dtype=object)
-    for i, x in enumerate(flat[:n * n]):
+    for i, x in enumerate(flat):
         tile[i // n, i % n] = int(x)
 
     # ── Initialization ───────────────────────────────────────────
