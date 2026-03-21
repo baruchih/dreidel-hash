@@ -824,7 +824,7 @@ for r in range(8):
 hash ← flatten(S)                (16 × 8 bits = 128-bit output)
 ```
 
-Everything in GF(251). Both heavy operations are GEMMs. INT8 TensorCore native.
+Everything in GF(251). Both heavy operations are GEMMs. INT8, designed for TensorCore.
 
 The asymmetric IV injection before squaring is critical: without it, inputs x and -x produce negated matrices M and -M, and `(-S)×(-S) = S×S`, causing 2-to-1 collapse. Adding IV breaks this: `(S+IV)×(S+IV) ≠ (-S+IV)×(-S+IV)` because the cross terms `S·IV + IV·S` flip sign.
 
@@ -840,7 +840,7 @@ Round constants derived from SHA-256 of round index ("nothing-up-my-sleeve" --pu
 | **Weak cells** | 0 | 0 |
 | **Biased bits** | 0 | **0** |
 | **Collisions (50K)** | 0 | 0 |
-| **TensorCore native** | No | **Yes (2 GEMMs/round)** |
+| **TensorCore** | No | Designed for TC (untested) |
 
 v5 matches v3's statistical quality while being structurally TensorCore-native.
 
@@ -911,7 +911,7 @@ v6 pushes the aliasing distance from 251 to 60,491 (= 251 × 241). Still finite-
 | **Structured matrix collisions** | 0 | 0 |
 | **Permutation collisions** | 0 | 0 |
 | **Speed** | 1× | **2.1× (expected 2×)** |
-| **TensorCore native** | Yes | Yes (2 parallel INT8 instances) |
+| **TensorCore** | Designed for TC (untested) | Same (2 parallel instances) |
 
 The 2.1× slowdown is the exact cost of running two primes. Both instances are fully independent and can run in parallel on GPU --the theoretical cost is 2× compute with no latency increase if the GPU has spare SMs.
 
@@ -985,11 +985,11 @@ v5 throughput is still climbing at 4M batch (618M → 1192M from 64K to 4M). The
 | **Avalanche** | 0.500, SAC | 0.499, SAC | 0.500, SAC |
 | **Algebraic degree** | **65,536** | **256 (weaker!)** | **256 (weaker!)** |
 | **Security basis** | Quadratic residuosity | Matrix discrete log | Same |
-| **TensorCore native** | No | **Yes (algorithmically)** | **Yes** |
+| **TensorCore** | No | Designed for TC (4x4 too small) | Designed for TC (untested) |
 | **Field / aliasing** | GF(2^61-1) / none | GF(251) / 251 | GF(60491) / 60,491 |
 | **Collisions found** | 0 | 0 | 0 |
 
-**For Pearl submission:** v7 is the recommended candidate for TensorCore-native hashing. It directly answers Challenge 5: a hash function built entirely from 16×16 matrix multiplications in GF(251), with dual-prime CRT for aliasing resistance. The 16×16 size maps directly to `wmma::mma_sync` INT8 fragments on SM 8.0+ (A100/H100).
+**For Pearl submission:** v7 is designed for TensorCore execution. It uses 16×16 matrix multiplications in GF(251) with dual-prime CRT for aliasing resistance. The 16×16 size is intended to map to `wmma` INT8 fragments on SM 8.0+ (A100/H100), but this has not been benchmarked.
 
 **If maximum measured throughput is needed:** v3 at 62 GB/sec / 481M tiles/sec with no aliasing, or v5 at 1,192M tiles/sec with 4×4 matrices. Not TensorCore-native, but benchmarked fast on CUDA cores.
 
@@ -1005,9 +1005,9 @@ v7 scales the 4D Dreidel Ball to 16×16 matrices --the exact size of NVIDIA's `w
 For each prime p_i in {251, 241}:
     S_i ← IV_i                      (16×16 initial state)
     for r in range(4):
-        S_i ← M_i × S_i mod p_i     (GEMM: 16×16, wmma-native on A100)
+        S_i ← M_i × S_i mod p_i     (GEMM: 16×16, designed for wmma on A100 (untested))
         S_i ← (S_i + IV_i) mod p_i  (asymmetric injection)
-        S_i ← S_i × S_i mod p_i     (GEMM: 16×16, wmma-native on A100)
+        S_i ← S_i × S_i mod p_i     (GEMM: 16×16, designed for wmma on A100 (untested))
         S_i ← S_i + C_i[r] mod p_i  (round constant)
 hash ← xor_fold(CRT_combine(S_1, S_2)) → 128 bits
 ```
@@ -1027,7 +1027,7 @@ hash ← xor_fold(CRT_combine(S_1, S_2)) → 128 bits
 
 ### v7 GPU Benchmark: T4 (Scalar Kernel)
 
-On T4 (SM 7.5), v7 runs as scalar loops --the 16×16 INT8 `wmma` fragments require SM 8.0+ (A100). These numbers represent the **floor** --TensorCore would replace each 256-multiply-add matmul with a single `wmma::mma_sync` instruction.
+On T4 (SM 7.5), v7 runs as scalar loops --the 16×16 INT8 `wmma` fragments require SM 8.0+ (A100). These numbers represent the **floor** --TensorCore execution would in theory replace each 256-multiply-add matmul with a single `wmma::mma_sync` instruction, but this has not been benchmarked.
 
 | Kernel | Batch | Tiles/sec | Time/tile |
 |---|---|---|---|
@@ -1052,12 +1052,7 @@ The 107× slowdown is almost exactly the 64× arithmetic increase multiplied by 
 
 ### The TensorCore Opportunity
 
-On A100 (SM 8.0), each 16×16 INT8 matmul becomes one `wmma::mma_sync` call:
-- The entire 256 multiply-adds execute in one TensorCore cycle
-- A warp (32 threads) cooperates on one matmul --no register pressure
-- 16 matmuls per hash → 16 TensorCore operations
-
-The theoretical speedup from scalar to wmma is 50-100× per GEMM (based on published INT8 TensorCore throughput). If realized, v7 on A100 would reach **500M-1B tiles/sec** --matching or exceeding v5's 4×4 scalar throughput, but at TensorCore-native 16×16 size.
+On A100 (SM 8.0), each 16×16 INT8 matmul could in theory become one `wmma::mma_sync` call. This has not been benchmarked. The theoretical speedup from scalar to wmma is estimated at 50-100× per GEMM based on published INT8 TensorCore throughput. If this holds, v7 on A100 might reach ~500M-1B tiles/sec, but this is an estimate, not a measurement.
 
 **A100 benchmark pending.**
 
@@ -1099,7 +1094,7 @@ The MDS matrix ensures full diffusion --every output element depends on every in
 
 | Component | Poseidon | Dreidel v5/v7 |
 |---|---|---|
-| Field | GF(p), p ≈ 2^254 (BN254 scalar field) | GF(251), INT8 TensorCore native |
+| Field | GF(p), p ≈ 2^254 (BN254 scalar field) | GF(251), INT8, designed for TensorCore |
 | State | Vector in GF(p)^t | Matrix in GF(251)^{n×n} |
 | Nonlinear layer | `x^α` (element-wise power map) | `S × S mod p` (matrix squaring) |
 | Diffusion layer | MDS matrix × state vector | Tile matrix × state matrix |
@@ -1217,10 +1212,10 @@ By comparison:
 
 ### The TensorCore Projection
 
-On A100 with `wmma::mma_sync`, each 16×16 INT8 matmul is one TensorCore instruction. The scalar-to-wmma speedup is typically 50-100× per GEMM. With 32 GEMMs per hash:
+On A100 with `wmma::mma_sync`, each 16×16 INT8 matmul could in theory become one TensorCore instruction. This has not been benchmarked. Estimated throughput based on published wmma speeds:
 
-- T4 scalar: 2.6 M/s (384 ns/hash)
-- A100 wmma (projected): **~250M tiles/sec** (~4 ns/hash)
+- T4 scalar (measured): 2.6 M/s (384 ns/hash)
+- A100 wmma (estimated, not measured): ~250M tiles/sec (~4 ns/hash)
 
 Even the 4-prime CRT version would be competitive with v5's 1.19B tiles/sec at 4×4 --but with 3.4-billion aliasing distance and 16×16 TensorCore-native matrices.
 
@@ -1453,7 +1448,7 @@ Still scaling at 4M batch --GPU not yet saturated.
 
 ### Answer 2: The 4D Ball Family (v5-v8) --TensorCore Native, Poseidon-Adjacent
 
-An INT8 matrix-native SPN that runs on actual TensorCore hardware. Every operation is a 16×16 INT8 GEMM mapped to `wmma::mma_sync`. Independently converged on Poseidon's architecture but with a novel multi-prime CRT structure for field-size defense.
+An INT8 matrix-native SPN designed for TensorCore execution. Every operation is a 16×16 INT8 GEMM intended to map to `wmma::mma_sync` (not yet benchmarked on TensorCore hardware). Independently converged on Poseidon's architecture but with a multi-prime CRT structure for field-size defense.
 
 | Property | v5 (4×4) | v8 (16×16, 4-prime CRT) |
 |---|---|---|
@@ -1462,10 +1457,10 @@ An INT8 matrix-native SPN that runs on actual TensorCore hardware. Every operati
 | Tiles/sec (T4) | **1,192M** | 2.6M (scalar), ~250M est. (wmma A100) |
 | Avalanche | 0.499 | 0.504 |
 | Algebraic degree | **256 (below Groebner limit!)** | **256 (below Groebner limit!)** |
-| TensorCore native | **Yes** (INT8, but 4×4 too small for wmma) | **Yes** (16×16 maps to wmma) |
+| TensorCore | Designed for TC (4×4 too small for wmma) | Designed for TC (16×16, untested) |
 | A100 benchmark | N/A | Pending |
 
-**What this answers:** the literal TensorCore question. Every heavy operation is an INT8 GEMM. On A100, each matmul is one `wmma::mma_sync` call.
+**What this answers:** the literal TensorCore question. Every heavy operation is an INT8 GEMM designed to map to `wmma::mma_sync`. This has not been benchmarked on actual TensorCore hardware.
 
 **What this doesn't answer:** novelty. The architecture is Poseidon with a different field structure. The multi-prime CRT is novel, but the SPN core is established territory. A reviewer familiar with ZK-friendly hashes will recognize the structure immediately.
 

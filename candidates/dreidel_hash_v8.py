@@ -14,7 +14,7 @@ Aliasing distance: 3,365,952,247 (~3.4 billion).
     hash ← xor_fold(CRT_combine(S_1, S_2, S_3, S_4)) → 128 bits
 
 4 rounds × 2 GEMMs × 4 primes = 32 TensorCore matmuls per hash.
-Each matmul is 16×16 INT8  -- wmma native on A100.
+Each matmul is 16×16 INT8  -- designed for wmma on A100 (not yet benchmarked on TC hardware).
 """
 
 import numpy as np

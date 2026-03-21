@@ -22,21 +22,23 @@ Let me be very honest about this:
 
 ## Three Candidates
 
-One is TensorCore native (INT8 `wmma`, the smallest field, and in my opinion the least secure). Two are CUDA native (large field, no aliasing). None of them need to leave the GPU for the CPU for hashing.
+One is designed for TensorCore execution (INT8 `wmma`, the smallest field, and in my opinion the least secure). Two are CUDA native (large field, no aliasing). None of them need to leave the GPU for the CPU for hashing.
 
-No formal proof of security exists for any version. The avalanche and collision numbers below are empirical measurements, not guarantees. The algebraic degree suggests resistance to polynomial solvers based on current capabilities, but this has not been formally verified.
+No formal proof of security exists for any version. The avalanche and collision numbers below are empirical measurements, not guarantees. The algebraic degree suggests some resistance to polynomial-solver-style attacks based on current capabilities, but this has not been formally verified and is not a security proof by itself.
 
-| | v3 | v8 | v11 | Blake3 |
-|---|---|---|---|---|
-| **Tiles/sec (T4)** | 481M | 2.6M* | 406M | ~5-10M (A100) |
-| **GB/sec** | 62 | --* | 52 | 2-5 |
-| **Avalanche** | 0.500 | 0.504 | 0.502 | ~0.50 |
-| **Algebraic degree** | 65,536 | 256 | ~131K | N/A |
-| **Field** | GF(2^61) | GF(3.4B) CRT | GF(2^61) | bits |
-| **GPU tier** | CUDA | TensorCore | CUDA | CPU |
-| **Appears novel** | Yes | Poseidon-adjacent | Yes | Established |
+| | v3 | v8 | v11 |
+|---|---|---|---|
+| **Tiles/sec (T4)** | 481M | 2.6M* | 406M |
+| **GB/sec** | 62 | --* | 52 |
+| **Avalanche** | 0.500 | 0.504 | 0.502 |
+| **Algebraic degree** | 65,536 | 256 | ~131K |
+| **Field** | GF(2^61) | GF(3.4B) CRT | GF(2^61) |
+| **GPU tier** | CUDA | TensorCore (untested) | CUDA |
+| **Structure** | Two-field oscillator | Poseidon-adjacent | Circulant Hamiltonian |
 
 *v8 on T4 runs on scalar CUDA cores. 16x16 INT8 wmma needs A100.
+
+For context: Blake3 achieves an estimated ~5-10M tiles/sec on A100 and ~2-5 GB/sec based on reported GPU Blake3 benchmarks. These are cross-hardware estimates, not our measurements.
 
 ### v3: Squaring Oscillator (CUDA native)
 
@@ -47,9 +49,9 @@ Scalar damped oscillator in GF(2^61-1) with Vandermonde evaluation. The original
 - No aliasing (large field)
 - [Implementation](candidates/dreidel_hash_v3.py) | [Tests](candidates/test_dreidel_v3.py) | [CUDA kernel](cuda/dreidel_v3.cu)
 
-### v8: 4D Dreidel Ball (TensorCore native)
+### v8: 4D Dreidel Ball (designed for TensorCore)
 
-16x16 matrix SPN in GF(251) with 4-prime CRT. Every operation is an INT8 GEMM mapped to `wmma::mma_sync`. Independently converged on Poseidon-like architecture. Algebraic degree 256 is below the Groebner basis practical limit (~1000). In my opinion, the weakest candidate.
+16x16 matrix SPN in GF(251) with 4-prime CRT. The design is intended to map cleanly to INT8 wmma TensorCore execution, but this has not been benchmarked on TensorCore hardware. It independently converged on a Poseidon-like architecture. Algebraic degree 256 is below the Groebner basis practical limit (~1000). In my opinion, this is the weakest candidate.
 
 - 2.6M tiles/sec measured on T4 (scalar), A100 TensorCore benchmark pending
 - Avalanche 0.504 measured, algebraic degree 256
