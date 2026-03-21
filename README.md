@@ -1,7 +1,7 @@
 # dreidel-hash
 My attempt at matrix-native hashing.
 
-A response to [Pearl's Polymath Challenge 5](https://polymath.pearl.club/) after reading [this tweet](https://x.com/i/status/2034028912884556083).
+A response to [Pearl's Polymath Challenge 5](https://pearlpolymath.com/) after reading [this tweet](https://x.com/i/status/2034028912884556083).
 
 ---
 
