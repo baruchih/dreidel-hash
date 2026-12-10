@@ -1,6 +1,14 @@
 # The Dreidel Hash: A TensorCore-Native Hash Function
 ## A Design Journey from Pulleys to Reed-Solomon
 
+> **⚠️ Status: broken. Do not use.** This document is the original design log, left as it was written. Its conclusions did not hold up:
+>
+> - **v3**, called the "gold standard" and "recommended version" below, has a hand-constructible collision and second-preimage attack. The output depends only on the last four positions, and each step is linear in the current input element, so the last four elements can be solved to force any output. The algebraic degree argument does not cover this.
+> - **v11**, also called a "gold standard" below, zero-pads tiles without encoding the length, so `b"a"` and `b"a\x00"` collide.
+> - **v8** has no known concrete break but has not been seriously attacked.
+>
+> Statements below such as "resistant", "infeasible", "appears immune" and "production-grade statistical properties" describe what the tests showed at the time, not security. Details are at the top of the [README](README.md).
+
 ---
 
 ## Background: The Pearl Problem

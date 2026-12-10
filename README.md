@@ -1,6 +1,22 @@
 # dreidel-hash
 My attempt at matrix-native hashing.
 
+> ## ⚠️ Status: broken. Do not use.
+>
+> **This is not a secure hash function and must not be used for anything.** It stays here as a record of the experiment, not as a candidate.
+>
+> What is known as of December 2026:
+>
+> - **v3 is broken.** Collisions and second preimages can be constructed by hand with four modular inverses. The output depends only on the last four `position` values, and each step `position = position*(x+2) + velocity + t` is linear in the current input element, so the last four elements of any input can be solved to force any four positions. These two inputs both hash to `647ae05e3a9614e6a7a74b501407e3d1`:
+>   - `[100, 101, 102, ..., 115]`
+>   - `[7, 7, 7, 1, 2, 3, 9, 9, 9, 4, 5, 6, 67300776230628164, 1893283573099133819, 66997598009336402, 1806829321319141360]`
+>
+>   The attack needs input elements that can take any value mod p, so byte-only inputs are not steered this directly. The "algebraic degree 65,536" figure below does not protect against it: the attacker never has to solve through the squaring.
+> - **v11 has a trivial collision.** Tiles are zero-padded without encoding the length, so `b"a"` and `b"a\x00"` hash to the same value. Its throughput figure is measured on 4x4 tiles, where the algebraic degree is about 31, not the ~131K quoted for 16x16.
+> - **v8 has no known concrete break, but it has not been seriously attacked either.** It was already the weakest candidate in my own opinion.
+>
+> The v3 break took minutes to find once someone looked at the structure instead of at the statistics. The avalanche, collision and degree numbers below are real measurements, but they did not measure security. Read everything below this box as the original write-up, left as it was.
+
 A response to [Pearl's Polymath Challenge 5](https://pearlpolymath.com/) after reading [this tweet](https://x.com/i/status/2034028912884556083).
 
 ---
@@ -40,7 +56,7 @@ No formal proof of security exists for any version. The avalanche and collision 
 
 For context: Blake3 achieves an estimated ~5-10M tiles/sec on A100 and ~2-5 GB/sec based on reported GPU Blake3 benchmarks. These are cross-hardware estimates, not our measurements.
 
-### v3: Squaring Oscillator (CUDA native)
+### v3: Squaring Oscillator (CUDA native) -- BROKEN, see top
 
 Scalar damped oscillator in GF(2^61-1) with Vandermonde evaluation. The original dreidel design: two incommensurate fields, charging/release mechanism, Reed-Solomon output.
 
@@ -58,7 +74,7 @@ Scalar damped oscillator in GF(2^61-1) with Vandermonde evaluation. The original
 - Aliasing distance 3.4 billion (4-prime CRT)
 - [Implementation](candidates/dreidel_hash_v8.py) | [Tests](candidates/test_dreidel_v8.py) | [CUDA kernel](cuda/dreidel_v7.cu)
 
-### v11: Quantum Wavefunction with Circulant Hamiltonian (CUDA native)
+### v11: Quantum Wavefunction with Circulant Hamiltonian (CUDA native) -- padding collision, see top
 
 Vector oscillator in GF(2^61-1) where each input row becomes a circulant matrix (input-derived Hamiltonian). Energy-based collective release. State-coupled offset couples both fields throughout the charging phase.
 

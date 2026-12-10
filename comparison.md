@@ -1,5 +1,7 @@
 # Version Comparison
 
+> **⚠️ Status: broken. Do not use.** v3 has a hand-constructible collision and second-preimage attack, v11 has a trivial padding collision, and v8 has not been seriously attacked. None of these is a usable hash function. The numbers below are real measurements, but they did not measure security. Details are at the top of the [README](README.md).
+
 GPU execution tiers:
 - **CPU**: bitwise ops, forces gear switch from GEMM hardware (Blake3)
 - **CUDA**: multiply-add in GF(p), stays on GPU compute cores, no gear switch
@@ -9,15 +11,15 @@ GPU execution tiers:
 |---|---|---|---|---|---|---|---|---|---|
 | v1 | 0.499 | 0/16K | 0/50K | **16** | GF(2^61) | 164M | Multiplicative chain | CUDA | Superseded (degree) |
 | v2 | 0.499 | 0/16K | 0/50K | ~2^976 | GF(2^61) | 60M | Modular inverse | CUDA | Superseded (speed) |
-| **v3** | **0.500** | 0/16K | 0/50K | **65,536** | GF(2^61) | **481M** | Squaring oscillator | CUDA | **Candidate** |
+| **v3** | **0.500** | 0/16K | 0/50K | **65,536** | GF(2^61) | **481M** | Squaring oscillator | CUDA | **Broken** (collision constructed) |
 | v4 | 0.498 | 0/16K | 0/50K | 256 | GF(251) | -- | Element-wise SPN | CUDA | Abandoned (not dreidel) |
 | v5 | 0.499 | 0/16K | 0/50K | **256** | GF(251) | 1,192M | 4D ball, matrix sq | TC (untested) | Fast, weak degree |
 | v6 | 0.500 | 0/16K | 0/50K | **256** | GF(60K) | 568M | Dual-prime CRT | TC (untested) | v5 + aliasing fix |
 | v7 | 0.498 | 0/16K | 0/50K | **256** | GF(60K) | 11M* | 16x16 ball | TC (untested) | v6 at TC size |
-| **v8** | 0.504 | 0/16K | 0/50K | **256** | GF(3.4B) | 2.6M* | 4-prime CRT | TC (untested) | **Candidate** |
+| **v8** | 0.504 | 0/16K | 0/50K | **256** | GF(3.4B) | 2.6M* | 4-prime CRT | TC (untested) | No known break, not seriously attacked |
 | v9 | 0.500 | 0/16K | 0/50K | ~123M | GF(251) | -- | Collider + magnet | CUDA | Experimental |
 | v10 | **0.373** | **6K/16K** | 0/10K | -- | GF(2^61) | -- | Vector oscillator | CUDA | **Failed** |
-| **v11** | **0.502** | 0/16K | 0/500K | **~131K** | GF(2^61) | **406M** | Circulant Hamiltonian | CUDA | **Candidate** |
+| **v11** | **0.502** | 0/16K | 0/500K | **~131K** | GF(2^61) | **406M** | Circulant Hamiltonian | CUDA | **Broken** (padding collision) |
 
 *T4 scalar -- TensorCore execution not benchmarked
 
